@@ -7,45 +7,37 @@ from rich.panel import Panel
 from assignment_pipeline.agents.document_extractor import DocumentExtractionAgent
 from assignment_pipeline.config import get_settings
 from assignment_pipeline.providers.gemini import GeminiExtractionError
+from assignment_pipeline.workflow import AssignmentWorkflow, WorkflowError
 
 app = typer.Typer(
-    help="Extract assignment questions and instructions from a PDF using an AI agent.",
+    help="Extract, answer, refine, and render assignment PDFs.",
     no_args_is_help=True,
 )
 console = Console()
 
 
-@app.command()
-def extract(
-    pdf: Path = typer.Argument(
-        ...,
-        exists=True,
-        file_okay=True,
-        dir_okay=False,
-        readable=True,
-        help="Path to the assignment/question-paper PDF.",
-    ),
-    out: Path | None = typer.Option(
-        None,
-        "--out",
-        "-o",
-        help="Output JSON path. Defaults to <pdf-name>.document_spec.json beside the PDF.",
-    ),
-) -> None:
-    """Run the document-understanding agent on one PDF."""
-    settings = get_settings()
-    max_bytes = settings.max_pdf_size_mb * 1024 * 1024
-
+def _validate_pdf(pdf: Path, max_size_mb: int) -> None:
+    max_bytes = max_size_mb * 1024 * 1024
     if pdf.stat().st_size == 0:
         raise typer.BadParameter("The PDF is empty.")
     if pdf.stat().st_size > max_bytes:
         raise typer.BadParameter(
-            f"PDF exceeds MAX_PDF_SIZE_MB={settings.max_pdf_size_mb}. "
+            f"PDF exceeds MAX_PDF_SIZE_MB={max_size_mb}. "
             "Use a smaller file or add Gemini Files API support for larger PDFs."
         )
-    if b"%PDF-" not in pdf.read_bytes()[:1024]:
-        raise typer.BadParameter("The input does not appear to be a valid PDF.")
+    with pdf.open("rb") as source:
+        if b"%PDF-" not in source.read(1024):
+            raise typer.BadParameter("The input does not appear to be a valid PDF.")
 
+
+@app.command()
+def extract(
+    pdf: Path = typer.Argument(..., exists=True, file_okay=True, dir_okay=False, readable=True),
+    out: Path | None = typer.Option(None, "--out", "-o"),
+) -> None:
+    """Extract a validated document specification from one PDF."""
+    settings = get_settings()
+    _validate_pdf(pdf, settings.max_pdf_size_mb)
     output_path = out or pdf.with_name(f"{pdf.stem}.document_spec.json")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -53,11 +45,8 @@ def extract(
         f"[bold]PDF:[/bold] {pdf}\n[bold]Model:[/bold] {settings.gemini_model}",
         title="Document extraction",
     ))
-    console.print("Sending PDF to Gemini for visual and semantic understanding...")
-
     try:
-        agent = DocumentExtractionAgent(settings)
-        spec = agent.run(pdf)
+        spec = DocumentExtractionAgent(settings).run(pdf)
     except GeminiExtractionError as exc:
         console.print(f"[red]Extraction failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -69,11 +58,42 @@ def extract(
         f"Sections: [bold]{len(spec.sections)}[/bold] | "
         f"Global instructions: [bold]{len(spec.global_instructions)}[/bold]"
     )
+    for warning in spec.extraction_warnings:
+        console.print(f"[yellow]Warning:[/yellow] {warning}")
 
-    if spec.extraction_warnings:
-        console.print("[yellow]Extraction warnings:[/yellow]")
-        for warning in spec.extraction_warnings:
-            console.print(f"  • {warning}")
+
+@app.command()
+def run(
+    pdf: Path = typer.Argument(..., exists=True, file_okay=True, dir_okay=False, readable=True),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Final DOCX output path."),
+    no_refine: bool = typer.Option(False, "--no-refine", help="Skip the refinement stage."),
+) -> None:
+    """Run extraction, answer generation, optional refinement, and DOCX rendering."""
+    settings = get_settings()
+    _validate_pdf(pdf, settings.max_pdf_size_mb)
+    output_path = out or pdf.with_name(f"{pdf.stem}.answers.docx")
+    console.print(Panel.fit(
+        f"[bold]PDF:[/bold] {pdf}\n[bold]Gemini:[/bold] {settings.gemini_model}\n"
+        f"[bold]Refinement:[/bold] {'disabled' if no_refine or not settings.refinement_enabled else settings.refinement_model}",
+        title="Assignment workflow",
+    ))
+    try:
+        result = AssignmentWorkflow(settings).run(
+            pdf_path=pdf,
+            output_path=output_path,
+            refine=(not no_refine and settings.refinement_enabled),
+        )
+    except (GeminiExtractionError, WorkflowError) as exc:
+        console.print(f"[red]Workflow failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print("[green]Workflow completed.[/green]")
+    console.print(f"DOCX: {result.docx_path}")
+    console.print(f"Document spec: {result.spec_path}")
+    console.print(f"Generated answers: {result.answers_path}")
+    console.print(f"Refinement report: {result.refinement_report_path}")
+    console.print(f"Questions answered: {result.question_count}")
+    console.print(f"Refined: {result.refined_count} | Fallbacks: {result.fallback_count}")
 
 
 if __name__ == "__main__":

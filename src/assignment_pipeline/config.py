@@ -17,11 +17,31 @@ class Settings(BaseSettings):
     groq_model: str = "qwen/qwen3.8-27b"
     max_pdf_size_mb: int = 15
 
+    refinement_enabled: bool = True
+    refinement_url: str = "https://expensive-brena-code-lab-6453967e.koyeb.app/humanize"
+    refinement_model: str = "University"
+    refinement_max_attempts: int = 2
+    refinement_timeout_seconds: int = 180
+
     @field_validator("max_pdf_size_mb")
     @classmethod
     def validate_max_pdf_size(cls, value: int) -> int:
         if not 1 <= value <= 100:
             raise ValueError("MAX_PDF_SIZE_MB must be between 1 and 100")
+        return value
+
+    @field_validator("refinement_max_attempts")
+    @classmethod
+    def validate_refinement_attempts(cls, value: int) -> int:
+        if not 1 <= value <= 3:
+            raise ValueError("REFINEMENT_MAX_ATTEMPTS must be between 1 and 3")
+        return value
+
+    @field_validator("refinement_timeout_seconds")
+    @classmethod
+    def validate_refinement_timeout(cls, value: int) -> int:
+        if not 5 <= value <= 600:
+            raise ValueError("REFINEMENT_TIMEOUT_SECONDS must be between 5 and 600")
         return value
 
 

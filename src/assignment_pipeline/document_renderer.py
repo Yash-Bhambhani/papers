@@ -45,15 +45,28 @@ def render_docx(
     if spec.title:
         title = document.add_heading(spec.title, level=0)
         title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        title.paragraph_format.page_break_before = False
+        title.paragraph_format.keep_with_next = True
 
     questions_by_id = {question.id: question for question in spec.questions}
     rendered: set[str] = set()
     sections = spec.sections or []
-    for item in sections:
-        document.add_heading(item.title, level=1)
+
+    for index, item in enumerate(sections):
+        heading = document.add_heading(item.title, level=1)
+        # Explicitly prevent a break before the first section; later sections start on new pages.
+        heading.paragraph_format.page_break_before = index > 0
+        heading.paragraph_format.keep_with_next = True
+
         for question_id in item.question_ids:
             question = questions_by_id[question_id]
-            _add_question(document, question, answer_map.get(question_id), font_name, font_size)
+            _add_question(
+                document,
+                question,
+                answer_map.get(question_id),
+                font_name,
+                font_size,
+            )
             rendered.add(question_id)
 
     for question in spec.questions:
@@ -73,10 +86,7 @@ def _add_question(document: Document, question, answer, font_name: str, font_siz
     run.font.name = font_name
     run.font.size = Pt(font_size)
 
-    if answer is None:
-        paragraph = document.add_paragraph("[Answer pending]")
-    else:
-        paragraph = document.add_paragraph(answer.answer_text)
+    paragraph = document.add_paragraph("[Answer pending]" if answer is None else answer.answer_text)
     paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     for run in paragraph.runs:
         run.font.name = font_name

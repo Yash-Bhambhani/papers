@@ -4,12 +4,16 @@ import json
 import socket
 import time
 from dataclasses import dataclass
+from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from assignment_pipeline.config import Settings
 from assignment_pipeline.models import Question
 from assignment_pipeline.models_answers import GeneratedAnswer, GeneratedAnswerBatch
+
+
+StatusCallback = Callable[[str, str], None]
 
 
 @dataclass(frozen=True)
@@ -21,38 +25,53 @@ class RefinementResult:
 
 
 class RefinementClient:
-    """Calls the existing Koyeb /humanize API as a readability editor."""
+    """Calls the configured humanization API as a readability editor."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
-    def refine(self, answer: GeneratedAnswer, question: Question) -> RefinementResult:
+    def refine(
+        self,
+        answer: GeneratedAnswer,
+        question: Question,
+        on_status: StatusCallback | None = None,
+    ) -> RefinementResult:
         original = answer.answer_text
         last_error: str | None = None
+        max_attempts = max(1, self._settings.refinement_max_attempts)
+        attempts = 0
 
-        for attempt in range(1, self._settings.refinement_max_attempts + 1):
+        for attempt in range(1, max_attempts + 1):
+            attempts = attempt
+            if on_status:
+                on_status(answer.question_id, f"Refining ({attempt}/{max_attempts})")
             try:
                 rewritten = self._request(original)
+
                 if not rewritten:
                     raise ValueError("Refinement service returned an empty message.")
+
                 if not _within_word_limit(rewritten, question):
-                    raise ValueError("Refined answer falls outside the question word limit.")
+                    raise ValueError(
+                        "Refined answer falls outside the question word limit."
+                    )
                 return RefinementResult(
                     answer=GeneratedAnswer(question_id=answer.question_id, answer_text=rewritten),
                     refined=(rewritten.strip() != original.strip()),
                     attempts=attempt,
                 )
-            except (HTTPError, URLError, TimeoutError, socket.timeout, ValueError) as exc:
+            except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
+                # Do not retry a client-side 4xx response; retry transient/server errors.
                 if isinstance(exc, HTTPError) and 400 <= exc.code < 500:
                     break
-                if attempt < self._settings.refinement_max_attempts:
+                if attempt < max_attempts:
                     time.sleep(min(attempt, 2))
 
         return RefinementResult(
             answer=answer,
             refined=False,
-            attempts=attempt if "attempt" in locals() else 0,
+            attempts=attempts,
             fallback_reason=last_error or "Unknown refinement failure.",
         )
 
@@ -77,25 +96,17 @@ class RefinementClient:
         return message.strip()
 
 
-def _within_word_limit(text: str, question: Question) -> bool:
-    count = len(text.split())
-    if question.minimum_words is not None and count < question.minimum_words:
-        return False
-    if question.maximum_words is not None and count > question.maximum_words:
-        return False
-    return True
-
-
 def refine_batch(
     batch: GeneratedAnswerBatch,
     questions: list[Question],
     client: RefinementClient,
+    on_status: StatusCallback | None = None,
 ) -> tuple[GeneratedAnswerBatch, list[dict[str, object]]]:
     question_map = {question.id: question for question in questions}
     results: list[RefinementResult] = []
     for answer in batch.answers:
         question = question_map[answer.question_id]
-        results.append(client.refine(answer, question))
+        results.append(client.refine(answer, question, on_status=on_status))
 
     refined_batch = GeneratedAnswerBatch(answers=[item.answer for item in results])
     report = [
@@ -104,7 +115,21 @@ def refine_batch(
             "refined": item.refined,
             "attempts": item.attempts,
             "fallback_reason": item.fallback_reason,
+            "regenerated": False,
+            "regeneration_attempts": 0,
         }
         for item in results
     ]
     return refined_batch, report
+
+
+def _within_word_limit(text: str, question: Question) -> bool:
+    count = len(text.split())
+
+    if question.minimum_words is not None and count < question.minimum_words:
+        return False
+
+    if question.maximum_words is not None and count > question.maximum_words:
+        return False
+
+    return True

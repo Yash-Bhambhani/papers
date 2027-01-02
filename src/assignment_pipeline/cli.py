@@ -1,8 +1,10 @@
 from pathlib import Path
 
 import typer
-from rich.console import Console
+from rich.console import Console, Group
+from rich.live import Live
 from rich.panel import Panel
+from rich.table import Table
 
 from assignment_pipeline.agents.document_extractor import DocumentExtractionAgent
 from assignment_pipeline.config import get_settings
@@ -28,6 +30,25 @@ def _validate_pdf(pdf: Path, max_size_mb: int) -> None:
     with pdf.open("rb") as source:
         if b"%PDF-" not in source.read(1024):
             raise typer.BadParameter("The input does not appear to be a valid PDF.")
+
+
+def _status_table(statuses: dict[str, str], total: int) -> Table:
+    terminal = {
+        "Refined", "Ready (unchanged)", "Refined after regeneration",
+        "Regenerated answer ready", "Original answer retained (regeneration failed)",
+        "Regenerated answer retained (refinement failed)",
+        "Generated (refinement disabled)",
+    }
+    completed = sum(status in terminal for status in statuses.values())
+    percent = int((completed / total) * 100) if total else 0
+    filled = percent // 5
+    table = Table(title="Question progress", expand=True)
+    table.add_column("Question", style="cyan", width=12)
+    table.add_column("Status", ratio=1)
+    table.add_row("Overall", f"[green]{'█' * filled}{'░' * (20 - filled)}[/green] {completed}/{total} ({percent}%)")
+    for question_id, status in statuses.items():
+        table.add_row(question_id, status)
+    return table
 
 
 @app.command()
@@ -77,12 +98,26 @@ def run(
         f"[bold]Refinement:[/bold] {'disabled' if no_refine or not settings.refinement_enabled else settings.refinement_model}",
         title="Assignment workflow",
     ))
+
+    statuses: dict[str, str] = {}
+    total = 0
+
+    def update_status(question_id: str, status: str) -> None:
+        nonlocal total
+        if question_id == "__total__":
+            total = int(status)
+        else:
+            statuses[question_id] = status
+        live.update(_status_table(statuses, total))
+
     try:
-        result = AssignmentWorkflow(settings).run(
-            pdf_path=pdf,
-            output_path=output_path,
-            refine=(not no_refine and settings.refinement_enabled),
-        )
+        with Live(_status_table(statuses, total), console=console, refresh_per_second=8) as live:
+            result = AssignmentWorkflow(settings).run(
+                pdf_path=pdf,
+                output_path=output_path,
+                refine=(not no_refine and settings.refinement_enabled),
+                on_status=update_status,
+            )
     except (GeminiExtractionError, WorkflowError) as exc:
         console.print(f"[red]Workflow failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc

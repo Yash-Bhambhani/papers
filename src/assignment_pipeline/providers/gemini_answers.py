@@ -31,6 +31,9 @@ class GeminiAnswerProvider:
             ) from exc
 
         output_text = getattr(interaction, "output_text", None)
+        print("\n========== GEMINI RAW ANSWER ==========")
+        print(output_text)
+        print("=======================================\n")
         if not output_text:
             raise RuntimeError("Gemini returned no answer content.")
         try:

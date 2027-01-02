@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     @field_validator("refinement_max_attempts")
     @classmethod
     def validate_refinement_attempts(cls, value: int) -> int:
-        if not 1 <= value <= 3:
+        if not 1 <= value <= 10:
             raise ValueError("REFINEMENT_MAX_ATTEMPTS must be between 1 and 3")
         return value
 

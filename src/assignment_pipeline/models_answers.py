@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 from pydantic import Field
@@ -11,7 +12,10 @@ class GeneratedAnswer(StrictModel):
 
 
 class GeneratedAnswerBatch(StrictModel):
-    answers: list[GeneratedAnswer]
+    answers: list[GeneratedAnswer] = Field(default_factory=list)
 
     def by_question_id(self) -> dict[str, GeneratedAnswer]:
-        return {answer.question_id: answer for answer in self.answers}
+        return {
+            answer.question_id: answer
+            for answer in self.answers
+        }
